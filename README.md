@@ -433,6 +433,8 @@ python3 hugin.py -i config-with-your-key.ini -r retrohunt-123456789 --no-lookup-
 
 By default, Hugin also lists the rules of the retrohunt that didn't match any file. Each of these rules gets a row in the CSV that only contains the rule name. These rows are appended at the end of the CSV, after all matches, sorted by rule name. The rule names are read from the YARA rules submitted with the retrohunt; private rules are skipped. If the retrohunt is not finished yet, Hugin prints a warning, since rules without matches so far may still match. The lookup is best-effort: if the retrohunt job or its rules can't be retrieved, Hugin prints a warning and writes the CSV with the matches only.
 
+If a rule limits the VirusTotal detections, e.g. `vt.metadata.analysis_stats.malicious < 5`, Hugin adds a `Malicious Filter` column with the condition of each rule (`< 5`; empty for rules without one). The condition is read per rule from the YARA rules of the retrohunt, so it can differ from rule to rule, and the Retrohunt Analyzer service states it in the report. Several comparisons keep their `and`, `or` and `not`, e.g. `< 5 and > 1`, `< 5 or > 50` or `not (< 5 or > 50)`. Only the part that has to be true for the rule to match is written: other conditions of an `and` are left out, and a rule where an `or` has another operand (`$a or ... < 5`) is not limited and gets no value. Conditions in strings and comments are ignored, conditions that can't be parsed are skipped, and a condition in a `global` or private rule is not copied to the other rules. The column is only written if at least one rule has such a condition.
+
 To list only the matches, disable it:
 
 ```

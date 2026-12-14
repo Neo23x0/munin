@@ -166,6 +166,186 @@ def getYaraRuleNames(rules_source):
     return [m.group(2) for m in YARA_RULE_DECLARATION.finditer(cleaned) if 'private' not in m.group(1).split()]
 
 
+# Tokens of a YARA condition: words/numbers, two-character operators, any other single character
+YARA_CONDITION_TOKEN = re.compile(r'\w+|<=|>=|==|!=|<<|>>|\S')
+YARA_CONDITION_START = re.compile(r'(?<![\w$#@!])condition\s*:')
+YARA_MALICIOUS_OPERATORS = ('<=', '>=', '==', '!=', '<', '>')
+YARA_MALICIOUS_PREFIX = ['vt', '.', 'metadata', '.', 'analysis_stats', '.', 'malicious']
+
+
+def _parseYaraCondition(tokens):
+    """
+    Parses the boolean structure (or > and > not, parentheses) of a YARA condition
+    Everything that is not a boolean operator or group is kept as an opaque atom, only comparisons like
+    "vt.metadata.analysis_stats.malicious < 5" are recognized.
+    :return: tree of ('M', op, number), ('O',), ('and', [..]), ('or', [..]) and ('not', node)
+    """
+    pos = 0
+
+    def peek():
+        return tokens[pos] if pos < len(tokens) else None
+
+    def advance():
+        nonlocal pos
+        pos += 1
+
+    def parseOr():
+        operands = [parseAnd()]
+        while peek() == 'or':
+            advance()
+            operands.append(parseAnd())
+        return operands[0] if len(operands) == 1 else ('or', operands)
+
+    def parseAnd():
+        operands = [parseNot()]
+        while peek() == 'and':
+            advance()
+            operands.append(parseNot())
+        return operands[0] if len(operands) == 1 else ('and', operands)
+
+    def parseNot():
+        if peek() == 'not':
+            advance()
+            return ('not', parseNot())
+        return parsePrimary()
+
+    def collectAtom():
+        # Everything up to the next "and"/"or" or the end of the enclosing group, nested parentheses included
+        nonlocal pos
+        atom = []
+        depth = 0
+        while pos < len(tokens):
+            token = tokens[pos]
+            if depth == 0 and token in ('and', 'or', ')'):
+                break
+            if token == '(':
+                depth += 1
+            elif token == ')':
+                depth -= 1
+            atom.append(token)
+            pos += 1
+        if depth != 0 or not atom:
+            raise ValueError("unbalanced or empty condition")
+        return atom
+
+    def parsePrimary():
+        if peek() == '(':
+            advance()
+            inner = parseOr()
+            if peek() != ')':
+                raise ValueError("missing closing parenthesis")
+            advance()
+            if peek() in (None, 'and', 'or', ')'):
+                return inner
+            # Not a group but the start of a larger expression, e.g. "(a + b) > 3"
+            collectAtom()
+            return ('O',)
+        atom = collectAtom()
+        if (len(atom) == len(YARA_MALICIOUS_PREFIX) + 2 and atom[:len(YARA_MALICIOUS_PREFIX)] == YARA_MALICIOUS_PREFIX
+                and atom[-2] in YARA_MALICIOUS_OPERATORS and atom[-1].isdecimal() and atom[-1].isascii()):
+            return ('M', atom[-2], int(atom[-1]))
+        return ('O',)
+
+    tree = parseOr()
+    if pos != len(tokens):
+        raise ValueError("unexpected token %r" % tokens[pos])
+    return tree
+
+
+def _reduceYaraCondition(node):
+    """
+    Reduces a parsed condition to the part that has to be true for the rule to match, regarding only the
+    malicious count: parts without such a comparison are dropped from an "and", while an "or" with such a part
+    (or a "not" of an incomplete part) doesn't limit the rule at all.
+    :return: (reduced node or None if the rule isn't limited, True if nothing was dropped)
+    """
+    kind = node[0]
+    if kind == 'M':
+        return node, True
+    if kind == 'O':
+        return None, False
+    if kind == 'not':
+        child, exact = _reduceYaraCondition(node[1])
+        if child is None or not exact:
+            return None, False
+        return ('not', child), True
+    parts = [_reduceYaraCondition(child) for child in node[1]]
+    exact = all(part_exact for _, part_exact in parts)
+    children = [child for child, _ in parts if child is not None]
+    if kind == 'or' and len(children) != len(parts):
+        return None, False
+    if not children:
+        return None, False
+    return (children[0] if len(children) == 1 else (kind, children)), exact
+
+
+# Limits of the Retrohunt Analyzer service, longer or deeper conditions would be dropped there without a hint
+YARA_FILTER_MAX_LENGTH = 1000
+YARA_FILTER_MAX_DEPTH = 50
+
+
+def _yaraFilterDepth(node):
+    """Nesting depth of a reduced condition (groups and "not")"""
+    if node[0] == 'M':
+        return 1
+    children = [node[1]] if node[0] == 'not' else node[1]
+    return 1 + max(_yaraFilterDepth(child) for child in children)
+
+
+def _formatYaraFilter(node):
+    """Formats a reduced condition like "< 5 and > 50", "< 5 or > 50" or "not < 5" (nested groups in parentheses)"""
+    kind = node[0]
+    if kind == 'M':
+        return "%s %d" % (node[1], node[2])
+    if kind == 'not':
+        text = _formatYaraFilter(node[1])
+        return "not (%s)" % text if node[1][0] in ('and', 'or') else "not %s" % text
+    texts = []
+    for child in node[1]:
+        text = _formatYaraFilter(child)
+        if child[0] in ('and', 'or') and child[0] != kind:
+            text = "(%s)" % text
+        if text not in texts:
+            texts.append(text)
+    return (" %s " % kind).join(texts)
+
+
+def getYaraMaliciousFilters(rules_source):
+    """
+    Extracts the condition on "vt.metadata.analysis_stats.malicious" of each non-private rule
+    The limit can differ from rule to rule, and can combine several comparisons with and/or/not, e.g.
+    "< 5", "< 5 and > 1" or "< 5 or > 50". Conditions in strings and comments are ignored, a condition of
+    a global rule is not inherited by the other rules. Rules that aren't limited by such a condition
+    (also because an "or" has another operand), conditions that can't be parsed and very long or deeply
+    nested conditions are left out.
+    :param rules_source: YARA ruleset as text
+    :return: dict rule name -> condition like "< 5 or > 50"
+    """
+    cleaned = YARA_STRINGS_AND_COMMENTS.sub(lambda m: '""' if m.group(0).startswith('"') else ' ', rules_source)
+    declarations = list(YARA_RULE_DECLARATION.finditer(cleaned))
+    filters = {}
+    for i, declaration in enumerate(declarations):
+        if 'private' in declaration.group(1).split():
+            continue
+        end = declarations[i + 1].start() if i + 1 < len(declarations) else len(cleaned)
+        body = cleaned[declaration.end():end]
+        start = YARA_CONDITION_START.search(body)
+        if not start or '}' not in body:
+            continue
+        condition = body[start.end():body.rindex('}')]
+        try:
+            tokens = YARA_CONDITION_TOKEN.findall(condition)
+            reduced, _ = _reduceYaraCondition(_parseYaraCondition(tokens))
+        except (ValueError, RecursionError):
+            continue
+        if reduced is None or _yaraFilterDepth(reduced) > YARA_FILTER_MAX_DEPTH:
+            continue
+        text = _formatYaraFilter(reduced)
+        if len(text) <= YARA_FILTER_MAX_LENGTH:
+            filters[declaration.group(2)] = text
+    return filters
+
+
 def convertSize(size_bytes):
     """
     Converts number of bytes to a readable form

@@ -16,6 +16,9 @@ CSV_FIELD_ORDER = ['Lookup Hash', 'Rating', 'Comment', 'Positives', 'File Size',
 # Optional columns, only added with --include-vt-detections
 CSV_FIELD_ORDER_VT_DETECTIONS = ['Threat Label', 'Community Rules']
 
+# Optional column, only added by hugin when a rule limits the VT malicious count (vt.metadata.analysis_stats.malicious < N)
+CSV_FIELD_ORDER_MALICIOUS_FILTER = ['Malicious Filter']
+
 # Columns dropped with --lookup-hash-only (only the 'Lookup Hash' column identifies the sample)
 CSV_FIELDS_HASHES = ['MD5', 'SHA1', 'SHA256']
 
@@ -53,6 +56,7 @@ CSV_FIELDS = {'Lookup Hash': 'hash',
               'Tags': 'tags',
               'Threat Label': 'threat_label',
               'Community Rules': 'community_rules',
+              'Malicious Filter': 'malicious_filter',
               }
 
 def writeCSV(info, resultFile, field_order=CSV_FIELD_ORDER, include_vendors=True):
