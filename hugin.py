@@ -103,6 +103,7 @@ def send_to_analyzer(csv_path: str, url: str, ca_bundle: str = "", debug: bool =
                 endpoint,
                 files={"file": (os.path.basename(csv_path), fh, "text/csv")},
                 timeout=(20, 120),
+                verify=verify,
             )
     except requests.exceptions.SSLError as exc:
         _print_analyzer_tls_help(exc, ca_bundle, debug)
