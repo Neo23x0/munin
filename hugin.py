@@ -103,6 +103,7 @@ def send_to_analyzer(csv_path: str, url: str, ca_bundle: str = "", debug: bool =
                 endpoint,
                 files={"file": (os.path.basename(csv_path), fh, "text/csv")},
                 timeout=(20, 120),
+                verify=verify,
             )
     except requests.exceptions.SSLError as exc:
         _print_analyzer_tls_help(exc, ca_bundle, debug)
@@ -134,7 +135,15 @@ def send_to_analyzer(csv_path: str, url: str, ca_bundle: str = "", debug: bool =
     if enriched:
         print("[+] Enriched CSV included (Valhalla configured on service)")
     else:
-        print("[*] No enriched CSV in response (Valhalla not configured on service)")
+        valhalla_status = response.headers.get("Retrohunt-Valhalla-Status", "").lower()
+        if valhalla_status == "ok":
+            print("[*] No enriched CSV in response (no hashes matched in the Valhalla DB)")
+        elif valhalla_status == "unconfigured":
+            print("[*] No enriched CSV in response (Valhalla not configured on service)")
+        elif valhalla_status == "failed":
+            print("[W] No enriched CSV in response (Valhalla enrichment failed on service)")
+        else:
+            print("[*] No enriched CSV in response")
 
 
 def getUnmatchedRuleRows(retrohunt_id, found_files):
@@ -286,7 +295,7 @@ def main():
         writeCSV(file_info, csv_filename, csv_field_order, include_vendors=False)
 
     if analyzer_url and analyzer_url != '-' and found_files:
-        send_to_analyzer(csv_filename, analyzer_url)
+        send_to_analyzer(csv_filename, analyzer_url, analyzer_ca_bundle, args.debug)
 
 
 if __name__ == '__main__':
