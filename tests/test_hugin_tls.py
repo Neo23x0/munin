@@ -108,16 +108,22 @@ class TestAnalyzerTLS(unittest.TestCase):
                 "RETROHUNT_ANALYZER_CA_BUNDLE = %s\n" % ca_bundle
             )
 
-        with patch.object(sys, "argv", ["hugin.py", "-i", config_path, "--debug"]), \
+        csv_path = os.path.join(self.temp_dir.name, "results.csv")
+        argv = ["hugin.py", "-r", "job-1", "-i", config_path, "--csv-path", csv_path, "--debug"]
+        found = [{"hash": "a" * 64, "matching_rule": "Alpha"}]
+        with patch.object(sys, "argv", argv), \
                 patch("hugin.connections.setProxy"), \
-                patch("hugin.munin_vt.getRetrohuntResults", return_value=[]), \
+                patch("hugin.munin_vt.getRetrohuntResults", return_value=found), \
+                patch("hugin.munin_vt.getRetrohuntJob", return_value=None), \
+                patch("hugin.printResult"), \
                 patch("hugin.writeCSVHeader"), \
+                patch("hugin.writeCSV"), \
                 patch("hugin.send_to_analyzer") as send:
             with contextlib.redirect_stdout(io.StringIO()):
                 hugin.main()
 
         send.assert_called_once_with(
-            "retrohunt_results.csv",
+            csv_path,
             "https://analyzer.example",
             ca_bundle,
             True,

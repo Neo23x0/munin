@@ -287,7 +287,7 @@ def main():
         writeCSV(file_info, csv_filename, csv_field_order, include_vendors=False)
 
     if analyzer_url and analyzer_url != '-' and found_files:
-        send_to_analyzer(csv_filename, analyzer_url)
+        send_to_analyzer(csv_filename, analyzer_url, analyzer_ca_bundle, args.debug)
 
 
 if __name__ == '__main__':
