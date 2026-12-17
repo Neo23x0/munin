@@ -170,6 +170,7 @@ def getYaraRuleNames(rules_source):
 YARA_CONDITION_TOKEN = re.compile(r'\w+|<=|>=|==|!=|<<|>>|\S')
 YARA_CONDITION_START = re.compile(r'(?<![\w$#@!])condition\s*:')
 YARA_MALICIOUS_OPERATORS = ('<=', '>=', '==', '!=', '<', '>')
+YARA_MALICIOUS_FLIPPED = {'<': '>', '>': '<', '<=': '>=', '>=': '<=', '==': '==', '!=': '!='}
 YARA_MALICIOUS_PREFIX = ['vt', '.', 'metadata', '.', 'analysis_stats', '.', 'malicious']
 
 
@@ -241,9 +242,13 @@ def _parseYaraCondition(tokens):
             collectAtom()
             return ('O',)
         atom = collectAtom()
-        if (len(atom) == len(YARA_MALICIOUS_PREFIX) + 2 and atom[:len(YARA_MALICIOUS_PREFIX)] == YARA_MALICIOUS_PREFIX
-                and atom[-2] in YARA_MALICIOUS_OPERATORS and atom[-1].isdecimal() and atom[-1].isascii()):
-            return ('M', atom[-2], int(atom[-1]))
+        if len(atom) == len(YARA_MALICIOUS_PREFIX) + 2:
+            if (atom[:len(YARA_MALICIOUS_PREFIX)] == YARA_MALICIOUS_PREFIX
+                    and atom[-2] in YARA_MALICIOUS_OPERATORS and atom[-1].isdecimal() and atom[-1].isascii()):
+                return ('M', atom[-2], int(atom[-1]))
+            if (atom[2:] == YARA_MALICIOUS_PREFIX
+                    and atom[1] in YARA_MALICIOUS_FLIPPED and atom[0].isdecimal() and atom[0].isascii()):
+                return ('M', YARA_MALICIOUS_FLIPPED[atom[1]], int(atom[0]))
         return ('O',)
 
     tree = parseOr()

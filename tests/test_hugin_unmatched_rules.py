@@ -268,6 +268,17 @@ class TestGetYaraMaliciousFilters(unittest.TestCase):
         self.assertIsNotNone(self._filters("not " * 20 + "%s < 5" % m))
         self.assertIsNone(self._filters("not " * 60 + "%s < 5" % m))
 
+    def test_reversed_comparisons_are_flipped(self):
+        m = "vt.metadata.analysis_stats.malicious"
+        self.assertEqual(self._filters("5 > %s" % m), "< 5")
+        self.assertEqual(self._filters("5 >= %s" % m), "<= 5")
+        self.assertEqual(self._filters("1 < %s" % m), "> 1")
+        self.assertEqual(self._filters("1 <= %s" % m), ">= 1")
+        self.assertEqual(self._filters("0 == %s" % m), "== 0")
+        self.assertEqual(self._filters("0 != %s" % m), "!= 0")
+        self.assertEqual(self._filters("1 < %s and %s < 5" % (m, m)), "> 1 and < 5")
+        self.assertIsNone(self._filters("0x10 > %s" % m))
+
     def test_unparsable_condition_is_skipped(self):
         m = "vt.metadata.analysis_stats.malicious"
         self.assertIsNone(self._filters("(%s < 5" % m))
