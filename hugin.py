@@ -146,20 +146,21 @@ def send_to_analyzer(csv_path: str, url: str, ca_bundle: str = "", debug: bool =
             print("[*] No enriched CSV in response")
 
 
-def getRetrohuntJob(retrohunt_id):
+def getRetrohuntJob(retrohunt_id, include_unmatched_rules=True):
     """Return the attributes of the retrohunt job (status, YARA source, ...) or None.
 
     The lookup is best-effort: any error results in a warning and None, so the matches are still written.
+    The warning names only the features that depend on the job: the rules without matches are only
+    mentioned if they were requested.
     """
+    skipped = "rules without matches and rule filters" if include_unmatched_rules else "rule filters"
     try:
         job = munin_vt.getRetrohuntJob(retrohunt_id)
     except Exception as e:
-        print("[W] Could not retrieve retrohunt job %s (%s) - rules without matches and rule filters are not added"
-              % (retrohunt_id, e))
+        print("[W] Could not retrieve retrohunt job %s (%s) - %s are not added" % (retrohunt_id, e, skipped))
         return None
     if job is None:
-        print("[W] Could not retrieve retrohunt job %s - rules without matches and rule filters are not added"
-              % retrohunt_id)
+        print("[W] Could not retrieve retrohunt job %s - %s are not added" % (retrohunt_id, skipped))
     return job
 
 
@@ -288,7 +289,7 @@ def main():
     print("[+] Retrohunt results retrieved")
 
     # The job holds the YARA source, which is needed for the rules without matches and the per-rule filters
-    job = getRetrohuntJob(args.r)
+    job = getRetrohuntJob(args.r, args.include_unmatched_rules)
 
     # Placeholder rows for rules without matches are appended after all matches
     rows = found_files

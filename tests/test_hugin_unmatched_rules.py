@@ -78,6 +78,45 @@ class TestGetYaraRuleNames(unittest.TestCase):
         self.assertEqual(munin_vt.getYaraRuleNames(source), ["A", "B"])
 
 
+class TestYaraIdentifiersNamedLikeKeywords(unittest.TestCase):
+    M = "vt.metadata.analysis_stats.malicious"
+
+    def test_string_named_rule_is_not_a_declaration(self):
+        source = ('rule A { strings: $rule = "x" condition: $rule and %s < 5 }\n'
+                  'rule B { condition: %s < 7 }' % (self.M, self.M))
+        self.assertEqual(munin_vt.getYaraRuleNames(source), ["A", "B"])
+        self.assertEqual(munin_vt.getYaraMaliciousFilters(source), {"A": "< 5", "B": "< 7"})
+
+    def test_count_and_offset_named_rule_are_not_declarations(self):
+        source = ('rule A { strings: $rule = "x" condition: #rule > 1 and @rule[1] > 2 and %s < 5 }\n'
+                  'rule B { condition: true }' % self.M)
+        self.assertEqual(munin_vt.getYaraRuleNames(source), ["A", "B"])
+        self.assertEqual(munin_vt.getYaraMaliciousFilters(source), {"A": "< 5"})
+
+    def test_private_and_global_modifiers_are_still_found(self):
+        source = 'private rule P { condition: true }\nglobal rule G { condition: true }\nrule R { condition: true }'
+        self.assertEqual(munin_vt.getYaraRuleNames(source), ["G", "R"])
+
+    def test_string_named_like_operator_is_no_operator(self):
+        for name in ("and", "or", "not"):
+            source = 'rule A { strings: $%s = "x" condition: $%s and %s < 5 }' % (name, name, self.M)
+            self.assertEqual(munin_vt.getYaraMaliciousFilters(source), {"A": "< 5"}, name)
+        source = 'rule A { strings: $and = "x" condition: %s < 5 and #and > 1 and @and[1] < 9 }' % self.M
+        self.assertEqual(munin_vt.getYaraMaliciousFilters(source), {"A": "< 5"})
+
+    def test_not_equal_is_kept(self):
+        source = 'rule A { condition: %s != 0 }' % self.M
+        self.assertEqual(munin_vt.getYaraMaliciousFilters(source), {"A": "!= 0"})
+
+    def test_ruleset_is_scanned_once_for_names_and_filters(self):
+        source = 'rule A { condition: %s < 5 }  // unique-%s' % (self.M, id(self))
+        munin_vt._scanYaraRules.cache_clear()
+        munin_vt.getYaraRuleNames(source)
+        munin_vt.getYaraMaliciousFilters(source)
+        info = munin_vt._scanYaraRules.cache_info()
+        self.assertEqual((info.misses, info.hits), (1, 1))
+
+
 class TestGetRetrohuntJob(unittest.TestCase):
     def test_returns_attributes(self):
         attributes = {"status": "finished", "rules": "rule A { condition: true }"}
@@ -174,6 +213,16 @@ class TestHuginMain(HuginMainBase):
         lines, out, _, _ = self._run(["--include-unmatched-rules"], {"status": "finished", "rules": None})
         self.assertEqual(len(lines), 3)
         self.assertIn("parsing the rule names looks incomplete", out)
+
+    def test_job_error_warning_names_only_requested_features(self):
+        _, out, _, _ = self._run(["--include-unmatched-rules"], None)
+        self.assertIn("rules without matches and rule filters are not added", out)
+        _, out, _, _ = self._run(["--no-include-unmatched-rules"], None)
+        self.assertIn("Could not retrieve retrohunt job job-1 - rule filters are not added", out)
+        self.assertNotIn("rules without matches", out)
+        _, out, _, _ = self._run(["--no-include-unmatched-rules"], job_error=RuntimeError("boom"))
+        self.assertIn("Could not retrieve retrohunt job job-1 (boom) - rule filters are not added", out)
+        self.assertNotIn("rules without matches", out)
 
     def test_lookup_exception_keeps_matches(self):
         lines, out, _, _ = self._run(["--include-unmatched-rules"], job_error=RuntimeError("boom"))

@@ -1,3 +1,4 @@
+import functools
 from datetime import datetime
 import json
 import math
@@ -153,7 +154,21 @@ YARA_STRINGS_AND_COMMENTS = re.compile(
     r'|//[^\n]*'                    # line comment
     r'|/(?:\\.|[^/\\\n])+/[is]*',   # regex with optional modifiers
     re.DOTALL)
-YARA_RULE_DECLARATION = re.compile(r'\b((?:(?:private|global)\s+)*)rule\s+([A-Za-z_]\w*)')
+# The lookbehind skips string identifiers, variables and the like (e.g. "$rule", "#rule", "@rule") in conditions
+YARA_RULE_DECLARATION = re.compile(r'(?<![\w$#@!])((?:(?:private|global)\s+)*)rule\s+([A-Za-z_]\w*)')
+
+
+@functools.lru_cache(maxsize=1)
+def _scanYaraRules(rules_source):
+    """
+    Removes the strings, comments and regexes of a YARA ruleset and finds its rule declarations
+    The result is cached, so hugin parses the (possibly large) ruleset only once for the rule names and filters
+    :param rules_source: YARA ruleset as text
+    :return: (cleaned source, tuple of rule declaration matches in source order)
+    """
+    cleaned = YARA_STRINGS_AND_COMMENTS.sub(lambda m: '""' if m.group(0).startswith('"') else ' ', rules_source)
+    return cleaned, tuple(YARA_RULE_DECLARATION.finditer(cleaned))
+
 
 def getYaraRuleNames(rules_source):
     """
@@ -162,12 +177,14 @@ def getYaraRuleNames(rules_source):
     :param rules_source: YARA ruleset as text
     :return: list of rule names in source order
     """
-    cleaned = YARA_STRINGS_AND_COMMENTS.sub(lambda m: '""' if m.group(0).startswith('"') else ' ', rules_source)
-    return [m.group(2) for m in YARA_RULE_DECLARATION.finditer(cleaned) if 'private' not in m.group(1).split()]
+    _, declarations = _scanYaraRules(rules_source)
+    return [m.group(2) for m in declarations if 'private' not in m.group(1).split()]
 
 
-# Tokens of a YARA condition: words/numbers, two-character operators, any other single character
-YARA_CONDITION_TOKEN = re.compile(r'\w+|<=|>=|==|!=|<<|>>|\S')
+# Tokens of a YARA condition: string identifiers/counts/offsets ($and, #a, @a), negated words, words/numbers,
+# two-character operators, any other single character. "$and" must stay one token so it isn't read as an
+# operator, while "!=" must not be split into "!" and "=".
+YARA_CONDITION_TOKEN = re.compile(r'[$#@]\w*|!\w+|\w+|<=|>=|==|!=|<<|>>|\S')
 YARA_CONDITION_START = re.compile(r'(?<![\w$#@!])condition\s*:')
 YARA_MALICIOUS_OPERATORS = ('<=', '>=', '==', '!=', '<', '>')
 YARA_MALICIOUS_FLIPPED = {'<': '>', '>': '<', '<=': '>=', '>=': '<=', '==': '==', '!=': '!='}
@@ -326,8 +343,7 @@ def getYaraMaliciousFilters(rules_source):
     :param rules_source: YARA ruleset as text
     :return: dict rule name -> condition like "< 5 or > 50"
     """
-    cleaned = YARA_STRINGS_AND_COMMENTS.sub(lambda m: '""' if m.group(0).startswith('"') else ' ', rules_source)
-    declarations = list(YARA_RULE_DECLARATION.finditer(cleaned))
+    cleaned, declarations = _scanYaraRules(rules_source)
     filters = {}
     for i, declaration in enumerate(declarations):
         if 'private' in declaration.group(1).split():
