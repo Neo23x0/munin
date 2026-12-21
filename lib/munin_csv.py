@@ -1,4 +1,5 @@
 import codecs
+import re
 import traceback
 
 # only write top10 vendors to CSV because file format can't handle changing number of them
@@ -15,6 +16,9 @@ CSV_FIELD_ORDER = ['Lookup Hash', 'Rating', 'Comment', 'Positives', 'File Size',
 
 # Optional columns, only added with --include-vt-detections
 CSV_FIELD_ORDER_VT_DETECTIONS = ['Threat Label', 'Community Rules']
+
+# Optional column, only added by hugin when a rule limits the VT malicious count (vt.metadata.analysis_stats.malicious < N)
+CSV_FIELD_ORDER_MALICIOUS_FILTER = ['Malicious Filter']
 
 # Columns dropped with --lookup-hash-only (only the 'Lookup Hash' column identifies the sample)
 CSV_FIELDS_HASHES = ['MD5', 'SHA1', 'SHA256']
@@ -53,7 +57,22 @@ CSV_FIELDS = {'Lookup Hash': 'hash',
               'Tags': 'tags',
               'Threat Label': 'threat_label',
               'Community Rules': 'community_rules',
+              'Malicious Filter': 'malicious_filter',
               }
+
+# Line breaks recognized by CSV parsers (CR/LF) and Python's str.splitlines()
+_CSV_LINE_BREAKS = re.compile(r'\r\n|[\r\n\x0b\x0c\x1c-\x1e\x85\u2028\u2029]')
+# Non-printable control characters (NUL breaks Python's csv module, others corrupt exports/terminals)
+_CSV_CONTROL_CHARS = re.compile(r'[\x00-\x08\x0e-\x1f\x7f]')
+
+
+def sanitizeCSVField(value):
+    """Sanitize a CSV field value so it cannot break row or column boundaries."""
+    text = str(value).replace(r'"', r'\"').replace(";", ",")
+    text = _CSV_LINE_BREAKS.sub(" ", text)
+    text = _CSV_CONTROL_CHARS.sub("", text)
+    return text
+
 
 def writeCSV(info, resultFile, field_order=CSV_FIELD_ORDER, include_vendors=True):
     """
@@ -76,7 +95,7 @@ def writeCSV(info, resultFile, field_order=CSV_FIELD_ORDER, include_vendors=True
                 except KeyError as e:
                     field = "False"
                 try:
-                    field = str(field).replace(r'"', r'\"').replace("\n", " ").replace(";", ",")
+                    field = sanitizeCSVField(field)
                 except AttributeError as e:
                     traceback.print_exc()
                 fh_results.write("%s;" % field)
@@ -84,7 +103,7 @@ def writeCSV(info, resultFile, field_order=CSV_FIELD_ORDER, include_vendors=True
             if include_vendors:
                 for vendor in VENDORS:
                     if vendor in info['vendor_results']:
-                        fh_results.write("%s;" % info['vendor_results'][vendor])
+                        fh_results.write("%s;" % sanitizeCSVField(info['vendor_results'][vendor]))
                     else:
                         fh_results.write("-;")
             fh_results.write('\n')

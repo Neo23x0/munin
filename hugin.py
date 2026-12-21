@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 __AUTHOR__ = 'Max Altgelt'
-__VERSION__ = "0.5.0 November 2026"
+__VERSION__ = "0.6.0 December 2026"
 
 import argparse
 import collections
@@ -22,7 +22,7 @@ import zipfile
 
 from colorama import init, Fore, Back, Style
 
-from lib.munin_csv import writeCSV, writeCSVHeader, CSV_FIELDS, CSV_FIELD_ORDER, CSV_FIELD_ORDER_VT_DETECTIONS, CSV_FIELDS_HASHES
+from lib.munin_csv import writeCSV, writeCSVHeader, CSV_FIELDS, CSV_FIELD_ORDER, CSV_FIELD_ORDER_VT_DETECTIONS, CSV_FIELD_ORDER_MALICIOUS_FILTER, CSV_FIELDS_HASHES
 import lib.munin_vt as munin_vt
 import lib.connections as connections
 from lib.helper import generateResultFilename
@@ -146,7 +146,25 @@ def send_to_analyzer(csv_path: str, url: str, ca_bundle: str = "", debug: bool =
             print("[*] No enriched CSV in response")
 
 
-def getUnmatchedRuleRows(retrohunt_id, found_files):
+def getRetrohuntJob(retrohunt_id, include_unmatched_rules=True):
+    """Return the attributes of the retrohunt job (status, YARA source, ...) or None.
+
+    The lookup is best-effort: any error results in a warning and None, so the matches are still written.
+    The warning names only the features that depend on the job: the rules without matches are only
+    mentioned if they were requested.
+    """
+    skipped = "rules without matches and rule filters" if include_unmatched_rules else "rule filters"
+    try:
+        job = munin_vt.getRetrohuntJob(retrohunt_id)
+    except Exception as e:
+        print("[W] Could not retrieve retrohunt job %s (%s) - %s are not added" % (retrohunt_id, e, skipped))
+        return None
+    if job is None:
+        print("[W] Could not retrieve retrohunt job %s - %s are not added" % (retrohunt_id, skipped))
+    return job
+
+
+def getUnmatchedRuleRows(job, found_files):
     """Return a placeholder row for each rule of the retrohunt that has no matches.
 
     The rule names are taken from the YARA source of the retrohunt job. Each row
@@ -156,16 +174,14 @@ def getUnmatchedRuleRows(retrohunt_id, found_files):
     matches are still written.
     """
     try:
-        return _buildUnmatchedRuleRows(retrohunt_id, found_files)
+        return _buildUnmatchedRuleRows(job, found_files)
     except Exception as e:
         print("[W] Could not determine rules without matches (%s) - only matches are written" % e)
         return []
 
 
-def _buildUnmatchedRuleRows(retrohunt_id, found_files):
-    job = munin_vt.getRetrohuntJob(retrohunt_id)
+def _buildUnmatchedRuleRows(job, found_files):
     if job is None:
-        print("[W] Could not retrieve retrohunt job %s - rules without matches are not added" % retrohunt_id)
         return []
     if job.get('status') != 'finished':
         print("[W] Retrohunt is not finished yet (status: %s, progress: %s%%) - results are incomplete and rules "
@@ -190,6 +206,25 @@ def _buildUnmatchedRuleRows(retrohunt_id, found_files):
         row['no_match'] = True
         rows.append(row)
     return rows
+
+
+def addMaliciousFilters(job, rows):
+    """Set the 'malicious_filter' value of every row to the rule's "vt.metadata.analysis_stats.malicious" condition.
+
+    Rules can use a different limit each, so the value is taken per rule ("< 5", "" if the rule has none).
+    Returns True if at least one rule has such a condition, i.e. the CSV column is worth writing.
+
+    The lookup is best-effort: any error results in a warning and empty values.
+    """
+    filters = {}
+    if job is not None:
+        try:
+            filters = munin_vt.getYaraMaliciousFilters(job.get('rules') or '')
+        except Exception as e:
+            print("[W] Could not determine the malicious filters of the rules (%s)" % e)
+    for row in rows:
+        row['malicious_filter'] = filters.get(row['matching_rule'], '')
+    return any(row['malicious_filter'] for row in rows)
 
 
 def main():
@@ -253,10 +288,14 @@ def main():
     found_files = munin_vt.getRetrohuntResults(args.r, not args.comments, args.debug)
     print("[+] Retrohunt results retrieved")
 
+    # The job holds the YARA source, which is needed for the rules without matches and the per-rule filters
+    job = getRetrohuntJob(args.r, args.include_unmatched_rules)
+
     # Placeholder rows for rules without matches are appended after all matches
     rows = found_files
     if args.include_unmatched_rules:
-        rows = found_files + getUnmatchedRuleRows(args.r, found_files)
+        rows = found_files + getUnmatchedRuleRows(job, found_files)
+    has_malicious_filter = addMaliciousFilters(job, rows)
 
     csv_filename = args.csv_path
 
@@ -278,6 +317,8 @@ def main():
     csv_field_order = [f for f in CSV_FIELD_ORDER if f not in excluded]
     if args.include_vt_detections:
         csv_field_order.extend(CSV_FIELD_ORDER_VT_DETECTIONS)
+    if has_malicious_filter:
+        csv_field_order.extend(CSV_FIELD_ORDER_MALICIOUS_FILTER)
     if args.lookup_hash_only:
         csv_field_order = [f for f in csv_field_order if f not in CSV_FIELDS_HASHES]
     # Drop the Imphash column entirely when no result has a value for it (e.g. no PE files in the hunt)
